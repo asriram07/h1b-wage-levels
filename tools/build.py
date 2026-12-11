@@ -1,6 +1,6 @@
 """Build the site's data files from the OFLC 2026-27 export and BLS OEWS May 2025.
 
-Usage: python -I tools/build.py <OFLC_Wages_2026-27 dir> <oesm25ma dir> <out dir, e.g. docs>
+Usage: python -I tools/build.py <OFLC_Wages_2026-27 dir> <oesm25ma dir> <out dir, e.g. docs> <us-atlas counties-10m.json>
 
 New levels (DOL final rule, effective 2027-02-09):
   Level I  = 34th percentile, Level IV = 88th percentile,
@@ -12,10 +12,12 @@ or the value is top-coded), a model calibrated on the areas that do have it is u
   p88 = 1.023 * (current IV + (current IV - current III) * 21/17)
 All money is annual US dollars (hourly x 2080).
 """
-import json, os, sys
+import json, os, shutil, sys
 import pandas as pd
 
-oflc, bls, out = sys.argv[1:4]
+oflc, bls, out, atlas = sys.argv[1:5]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from countymap import match
 num = lambda s: pd.to_numeric(s, errors="coerce")
 
 alc = pd.read_csv(os.path.join(oflc, "ALC_Export.csv"), dtype=str)
@@ -84,6 +86,20 @@ abund = {}
 for a, grp in m.groupby("Area"):
     abund.setdefault(area_i[a] // AB, {})[a] = [
         [soc_i[r.SocCode], int(r.GeoLvl), r.flag] + ints(r, lv + ["avg"] + cols + ["EMP"]) for _, r in grp.iterrows()]
+# For the map: data/o/<soc>.json is one entry per area (index order): [c1..c4, n1..n4] or null.
+os.makedirs(os.path.join(out, "data", "o"), exist_ok=True)
+for s, grp in m.groupby("SocCode"):
+    v = [None] * len(areas)
+    for _, r in grp.iterrows():
+        if r.flag & 24 or pd.isna(r.c1):
+            continue
+        v[area_i[r.Area]] = ints(r, lv)
+    json.dump(v, open(os.path.join(out, "data", "o", f"{s}.json"), "w"), separators=(",", ":"))
+fips, miss = match(geo[["Area", "StateAb", "CountyTownName"]].itertuples(index=False), atlas)
+json.dump({f: area_i[a] for f, a in fips.items() if a in area_i},
+          open(os.path.join(out, "data", "counties.json"), "w"), separators=(",", ":"))
+shutil.copy(atlas, os.path.join(out, "data", "counties-10m.json"))
+print("counties matched", len(fips), "unmatched", miss)
 for d, bund in (("a", abund),):
     for k, v in bund.items():
         json.dump(v, open(os.path.join(out, "data", d, f"{k}.json"), "w"), separators=(",", ":"))

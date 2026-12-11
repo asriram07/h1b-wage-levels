@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>H-1B wage levels 2027</title>
-<meta name="claude:search" content="An H-1B and PERM prevailing wage lookup for every U.S. wage area and occupation. Pick a location and job title to compare today's four OFLC wage levels with estimated levels under the rule taking effect February 9, 2027, in one plain table of hourly and annual wages, like the DOL wage search.">
+<meta name="claude:search" content="An H-1B and PERM prevailing wage lookup for every U.S. wage area and occupation. Pick a location and job title to compare today's four OFLC wage levels with estimated levels under the rule taking effect February 9, 2027, in one plain table of hourly and annual wages, like the DOL wage search, plus a US county heat map of any level by area.">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#141414);--ink:light-dark(#111111,#eeeeee);--pink:light-dark(#1a4fa0,#7fb0ff);--paper:light-dark(#ffffff,#1c1c1c);--line:light-dark(#dddddd,#333333);--mute:light-dark(#555555,#aaaaaa);--band:light-dark(#f2f4f7,#222222)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -64,6 +64,23 @@ button:focus-visible,.sortable th:focus-visible,.sortable tr:focus-visible{outli
 .foot .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:24px;font-size:15px}
 .foot h3{margin-bottom:8px}
 .load{color:var(--mute);padding:40px 0}
+.mapbox{max-width:1200px;margin:48px auto 0}
+.mapbox h3{font-size:24px;text-align:center}
+.ctrls{display:flex;flex-wrap:wrap;gap:10px 24px;justify-content:center;margin:14px 0}
+.seg{display:inline-flex;border:1.5px solid var(--ink);border-radius:8px;overflow:hidden}
+.seg button{margin:0;border:0;border-radius:0;min-height:40px;padding:8px 14px;font-weight:500}
+.seg button+button{border-left:1.5px solid var(--ink)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.mapfig{position:relative;aspect-ratio:1.6;width:100%;background:var(--paper)}
+.mapfig svg{position:absolute;inset:0;width:100%;height:100%}
+.mapfig path.c{stroke:var(--paper);stroke-width:.25;cursor:pointer}
+.mapfig path.c:hover{stroke:var(--ink);stroke-width:1}
+.tip{position:absolute;pointer-events:none;background:var(--paper);border:1px solid var(--ink);border-radius:6px;padding:6px 10px;font-size:14px;line-height:1.35;white-space:nowrap;z-index:3}
+.tip[hidden]{display:none}
+.legend{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 3px;font-size:13px;margin-top:10px;font-variant-numeric:tabular-nums}
+.legend span{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:88px}
+.legend i{display:block;width:100%;height:14px}
+.mapnote{text-align:center;color:var(--mute);font-size:14px;margin:8px auto 0}
 @media(max-width:860px){.pick{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 @media(max-width:600px){.pick{grid-template-columns:minmax(0,1fr)}table{font-size:15px}th,td{padding:10px 8px}}
 </style>
@@ -77,11 +94,23 @@ button:focus-visible,.sortable th:focus-visible,.sortable tr:focus-visible{outli
     <div class="field"><label for="job">Job title or SOC code</label><input id="job" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="jobList" placeholder="e.g. Software Developers"><ul class="list" id="jobList" role="listbox" hidden></ul></div>
   </div>
   <div id="main"><p class="load" id="status">Loading wage data…</p></div>
+  <div class="mapbox">
+    <h3 id="mapTitle">Map</h3>
+    <div class="ctrls">
+      <div class="seg" id="segMode" role="group" aria-label="What to show"><button type="button" data-v="cur">Current</button><button type="button" data-v="new" aria-pressed="true">New (2027)</button><button type="button" data-v="inc">Increase %</button></div>
+      <div class="seg" id="segLvl" role="group" aria-label="Wage level"><button type="button" data-v="0" aria-pressed="true">Level I</button><button type="button" data-v="1">II</button><button type="button" data-v="2">III</button><button type="button" data-v="3">IV</button></div>
+    </div>
+    <div class="mapfig" id="mapfig"><svg id="map" role="img" aria-label="US map of wage levels by area"></svg><div class="tip" id="tip" hidden></div></div>
+    <div class="legend" id="legend"></div>
+    <p class="mapnote">Each colour band holds about the same number of areas. Grey: no wage levels for this job there. Hover for values, click an area to open it. Alaska and Hawaii are moved below; territories aren't shown.</p>
+  </div>
 </div>
 </section>
 
 <p class="foot" style="max-width:1200px;margin:24px auto 40px;padding:16px max(5vw,16px) 0;font-size:14px;text-align:center">Current: OFLC 2026-27 table (standard, non-ACWIA). New: estimated for LCAs and PERM requests filed from Feb 9, 2027. Level I = 34th and Level IV = 88th percentile from BLS May 2025 data; Levels II and III split the gap into thirds. Not official until OFLC publishes. Check filings with counsel.</p>
 
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
 <script>
 {
 const $ = s => document.querySelector(s);
@@ -105,9 +134,10 @@ const getJSON = async (url, cache, key) => {
   return j;
 };
 
-// data files bundle several areas (or jobs): data/a/<area index / ab>.json = {area: rows}
+// area data is bundled: data/a/<area index / ab>.json = {area: rows}
 const areaRows = async id => { const b = Math.floor(S.aPos.get(id) / S.idx.ab); return (await getJSON(`data/a/${b}.json`, S.aCache, b))[id] || []; };
-const occRows = async soc => { const b = Math.floor(S.oPos.get(soc) / S.idx.ob); return (await getJSON(`data/o/${b}.json`, S.oCache, b))[soc] || []; };
+// data/o/<soc>.json: one entry per area (index order), [c1..c4, n1..n4] or null
+const occVals = soc => getJSON(`data/o/${soc}.json`, S.oCache, soc);
 
 /* ---------- comboboxes ---------- */
 function combo(input, list, search, choose) {
@@ -201,10 +231,67 @@ function go(area, soc) {
   if (location.hash.slice(1) !== h) location.hash = h; else route();
   window.scrollTo({top: 0, behavior: 'smooth'});
 }
+/* ---------- map ---------- */
+const M = {mode: 'new', lvl: 0, geo: null, fips: null, vals: null, soc: null, W: 0};
+const BLUES = ['#e8f0fa', '#c6d9f1', '#9cbde6', '#6b9bd6', '#3f77c2', '#1f56a3', '#0c3878'];
+const valOf = v => !v ? null : M.mode === 'cur' ? v[M.lvl] : M.mode === 'new' ? v[4 + M.lvl] : v[4 + M.lvl] / v[M.lvl] - 1;
+const fmt = x => M.mode === 'inc' ? (x >= 0 ? '+' : '') + Math.round(x * 100) + '%' : '$' + Math.round(x / 1000) + 'k';
+const rng = (a, b) => M.mode === 'inc' ? `${Math.round(a * 100)}–${Math.round(b * 100)}%` : `$${Math.round(a / 1000)}–${Math.round(b / 1000)}k`;
+async function loadGeo() {
+  if (M.geo) return;
+  const [topo, fips] = await Promise.all([getJSON('data/counties-10m.json'), getJSON('data/counties.json')]);
+  M.topo = topo; M.fips = fips;
+  M.geo = topojson.feature(topo, topo.objects.counties).features.filter(f => f.id in fips);
+  M.states = topojson.mesh(topo, topo.objects.states, (a, b) => a !== b);
+}
+function drawMap() {
+  const svg = $('#map'), W = svg.clientWidth, H = svg.clientHeight;
+  if (!M.geo || !W) return;
+  if (W !== M.W) {
+    M.W = W;
+    const proj = d3.geoAlbersUsa().fitExtent([[8, 8], [W - 8, H - 8]], {type: 'FeatureCollection', features: M.geo});
+    M.path = d3.geoPath(proj);
+    svg.innerHTML = M.geo.map(f => `<path class="c" data-f="${f.id}" d="${M.path(f) || ''}"/>`).join('') +
+      `<path d="${M.path(M.states)}" fill="none" stroke="var(--paper)" stroke-width="1.2" pointer-events="none"/><path id="selOut" fill="none" stroke="var(--ink)" stroke-width="2.5" pointer-events="none"/>`;
+  }
+  colorMap();
+}
+function colorMap() {
+  if (!M.vals || !M.path) return;
+  const vals = M.vals.map(valOf).filter(x => x != null);
+  const q = d3.scaleQuantile().domain(vals).range(BLUES);
+  for (const p of $('#map').querySelectorAll('path.c')) {
+    const x = valOf(M.vals[M.fips[p.dataset.f]]);
+    p.setAttribute('fill', x == null ? 'var(--band)' : q(x));
+  }
+  const ai = S.aPos.get(S.area);
+  const sel = M.topo.objects.counties.geometries.filter(g => M.fips[g.id] === ai);
+  $('#selOut').setAttribute('d', sel.length ? M.path(topojson.merge(M.topo, sel)) || '' : '');
+  const cuts = [d3.min(vals), ...q.quantiles(), d3.max(vals)];
+  $('#legend').innerHTML = BLUES.map((c, i) => `<span><i style="background:${c}"></i>${esc(rng(cuts[i], cuts[i + 1]))}</span>`).join('');
+  const what = {cur: 'current', new: 'estimated 2027', inc: 'increase in'}[M.mode];
+  $('#mapTitle').textContent = `${S.occs.get(S.soc)}: ${what} Level ${ROMAN[M.lvl]} by area`;
+}
+async function showMap() {
+  await loadGeo();
+  if (M.soc !== S.soc) { M.vals = await occVals(S.soc); M.soc = S.soc; }
+  drawMap();
+}
+const mapRO = new ResizeObserver(() => drawMap());
+function seg(id, key, conv) {
+  $(id).addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    for (const x of $(id).children) x.setAttribute('aria-pressed', x === b);
+    M[key] = conv(b.dataset.v); colorMap();
+  });
+}
+
 function route() {
   const m = /^a(\d+)-(\d\d-\d{4})$/.exec(location.hash.slice(1));
   if (m && S.areas.has(m[1]) && S.occs.has(m[2])) { if (m[1] !== S.area) S.jShown = 25; if (m[2] !== S.soc) S.aShown = 25; S.area = m[1]; S.soc = m[2]; }
   show().catch(err => { $('#main').innerHTML = `<p class="load">Couldn't load wage data (${esc(err.message)}).</p>`; });
+  if (window.d3 && window.topojson) showMap().catch(err => { $('#mapTitle').textContent = "Couldn't load the map (" + err.message + ')'; });
+  else $('#mapTitle').textContent = "Couldn't load the map library.";
 }
 
 /* ---------- boot ---------- */
@@ -215,11 +302,25 @@ function route() {
     $('#status').textContent = "Couldn't load wage data. If you opened this file directly, serve the folder instead (python3 -m http.server).";
     return;
   }
-  S.aPos = new Map(); S.oPos = new Map();
+  S.aPos = new Map();
   S.idx.areas.forEach(([id, name, st, counties], i) => { S.areas.set(id, {name, st, counties}); S.aPos.set(id, i); });
-  S.idx.occs.forEach(([s, t], i) => { S.occs.set(s, t); S.oPos.set(s, i); });
+  S.idx.occs.forEach(([s, t]) => S.occs.set(s, t));
   combo($('#loc'), $('#locList'), searchAreas, id => go(id, S.soc));
   combo($('#job'), $('#jobList'), searchJobs, id => go(S.area, id));
+  seg('#segMode', 'mode', v => v); seg('#segLvl', 'lvl', Number);
+  const svg = $('#map'), tip = $('#tip');
+  svg.addEventListener('mousemove', e => {
+    const p = e.target.closest('path.c'); if (!p || !M.vals) { tip.hidden = true; return; }
+    const i = M.fips[p.dataset.f], [id, name] = S.idx.areas[i], v = M.vals[i], x = valOf(v);
+    tip.innerHTML = `<b>${esc(name)}</b><br>${x == null ? 'No wage levels' : `Level ${ROMAN[M.lvl]}: ${esc(usd(v[M.lvl]))} → <span class="new">${esc(usd(v[4 + M.lvl]))}</span> (${esc(pct(v[M.lvl], v[4 + M.lvl]))})`}`;
+    const r = $('#mapfig').getBoundingClientRect(), tx = e.clientX - r.left, ty = e.clientY - r.top;
+    tip.hidden = false;
+    tip.style.left = Math.min(tx + 14, r.width - tip.offsetWidth - 4) + 'px';
+    tip.style.top = (ty > r.height / 2 ? ty - tip.offsetHeight - 12 : ty + 16) + 'px';
+  });
+  svg.addEventListener('mouseleave', () => { tip.hidden = true; });
+  svg.addEventListener('click', e => { const p = e.target.closest('path.c'); if (p) go(S.idx.areas[M.fips[p.dataset.f]][0], S.soc); });
+  mapRO.observe(svg);
   window.addEventListener('hashchange', route);
   route();
 })();
